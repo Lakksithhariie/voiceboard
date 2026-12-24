@@ -11,6 +11,10 @@ const LULL = 192, STEADY = 220 // a breath long enough, and words settled enough
 let vad = null, lastId = 0 // ids stay unique when the microphone is turned off and on
 export const warmVad = () => (vad ||= loadVad({ model: '/silero_vad_v5.onnx', wasm: wasmUrl }).catch((e) => { console.warn('Voice detector unavailable', e); return loudVad }))
 
+// Nothing may keep "Starting microphone" on screen for ever: every step gives up and says why.
+const within = (promise, ms, message) => { let t; return Promise.race([promise, new Promise((_, no) => { t = setTimeout(() => no(new Error(message)), ms) })]).finally(() => clearTimeout(t)) }
+const ALLOW = 'Your browser has not handed over the microphone. Click the microphone icon beside the address, allow it, then tap the mic again.'
+
 // One WebSocket carries speech one way and captions the other. It opens on first use.
 export function createLine() {
   let ws = null, opening = null, speech = null, chain = Promise.resolve()
@@ -18,27 +22,34 @@ export function createLine() {
   const open = () => (opening ||= new Promise((resolve, reject) => {
     const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/voice`)
     s.binaryType = 'arraybuffer'
-    s.onopen = () => { ws = s; resolve(s) }
+    const slow = setTimeout(() => { if (opening && ws !== s) { opening = null; s.close(); reject(new Error('Could not reach the voice service.')) } }, 6000)
+    s.onopen = () => { clearTimeout(slow); if (s.readyState === 1) { ws = s; resolve(s) } }
     s.onmessage = (e) => speech?.onMessage(JSON.parse(e.data))
-    s.onclose = () => { const was = ws === s; if (was) ws = null; opening = null; reject(new Error('Could not reach the voice service.')); if (was) lost() }
+    s.onclose = () => { clearTimeout(slow); const was = ws === s; if (was || !ws) { ws = null; opening = null } reject(new Error('Could not reach the voice service.')); if (was) lost() }
   }))
   // Everything goes through one queue, so audio never overtakes "start".
   const send = (data) => { chain = chain.then(async () => (ws || (await open())).send(typeof data === 'string' || data instanceof ArrayBuffer ? data : JSON.stringify(data))).catch(() => { opening = null; lost() }) }
   return { open, send, listen: (h) => { speech = h } }
 }
 
-export async function startVoice({ line, deviceId, phrases, onStart, onLevel, onInterim, onLull, onCancel, onFinal, onError }) {
+export async function startVoice({ line, deviceId, phrases, onStart, onLevel, onInterim, onLull, onCancel, onFinal, onError, onHint }) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot use a microphone here. You can type instead.')
   const detector = warmVad()
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(deviceId ? { deviceId: { ideal: deviceId } } : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  const hint = setTimeout(() => onHint?.('Waiting for your browser. If it asks about the microphone, choose Allow.'), 4000)
+  const asked = navigator.mediaDevices.getUserMedia({ audio: { ...(deviceId ? { deviceId: { ideal: deviceId } } : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  let given = false
+  const stream = await within(asked, 30000, ALLOW).then((s) => { given = true; return s }).finally(() => { clearTimeout(hint); if (!given) asked.then((s) => s.getTracks().forEach((t) => t.stop()), () => {}) })
   let ctx, isVoice
   try {
     ctx = new AudioContext()
     if (ctx.state === 'suspended') ctx.resume()
-    await ctx.audioWorklet.addModule('/mic-worklet.js')
-    await line.open()
+    // The voice detector is a big download. Do not wait long: loudness will do until it is here.
+    const ears = Promise.race([detector, new Promise((r) => setTimeout(r, 4000, loudVad))])
+    await Promise.all([within(ctx.audioWorklet.addModule('/mic-worklet.js'), 8000, 'The sound could not be started. Reload the page and try again.'), line.open().catch(() => line.open())])
     line.send({ type: 'ready', phrases: phrases() })
-    isVoice = (await detector)()
+    const first = await ears
+    isVoice = first()
+    if (first === loudVad) detector.then((make) => { isVoice = make() })
   } catch (e) { stream.getTracks().forEach((t) => t.stop()); ctx?.close(); throw e }
   let id = lastId, talking = false, stopped = false, began = 0, words = '', wordsAt = 0, lulled = ''
   const sent = new Map() // utterances sent but not transcribed yet

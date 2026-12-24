@@ -701,19 +701,26 @@ function Workspace({ initial, status, onKey }) {
     onFinal: (t, at, sure) => { const was = taken.current; taken.current = null; if (t && was && same(was, t)) return setHeard({ text: '', live: false }); if (t) return submitRef.current(t, at); unsure(); release(); setHeard({ text: '', live: false }); if (sure && !running.current) setLine({ kind: 'done', text: 'I did not catch that.' }) },
     onError: (e) => { unsure(); release(); setHeard({ text: '', live: false }); setLine({ kind: 'error', text: e.message }) },
   }
+  const micTry = useRef(null)
   const toggleMic = async () => {
     if (stopMic.current) return micOff(false)
-    if (mic === 'starting') return
+    // A tap while it is starting calls it off.
+    if (micTry.current) { micTry.current = null; setMic('off'); return setLine({ kind: 'idle', text: '' }) }
     if (!status.hasKey) return setNeedsKey(true)
+    const mine = (micTry.current = {}), off = () => micTry.current !== mine
     setMic('starting')
     try {
-      stopMic.current = await startVoice({
+      const stop = await startVoice({
+        onHint: (text) => { if (!off()) setLine({ kind: 'idle', text }) },
         line: line_(), deviceId: micIdRef.current,
         ...ears.current,
       })
+      if (off()) return stop(true)
+      micTry.current = null; stopMic.current = stop
       setMic('on'); setHeard({ text: '', live: false }); setLine((l) => (running.current ? l : { kind: 'idle', text: '' }))
     } catch (e) {
-      setMic('off')
+      if (off()) return
+      micTry.current = null; setMic('off')
       setLine({ kind: 'error', text: e.name === 'NotAllowedError' ? 'Microphone is blocked. Allow it in your browser’s site settings.' : e.name === 'NotFoundError' ? 'No microphone found. You can type instead.' : e.message })
     }
   }
