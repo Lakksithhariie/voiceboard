@@ -2,9 +2,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { D, Icon, Response } from './ui.jsx'
 
-const Orb = ({ busy }) => <span className={`orb ${busy ? 'busy' : ''}`} aria-hidden="true" />
-
-export default function Conversation({ chat, heard, line, working, listening, examples, onSubmit, onStop }) {
+export default function Conversation({ chat, heard, line, working, listening, examples, onSubmit, onStop, onPage }) {
   const box = useRef(null), stick = useRef(true)
   const [away, setAway] = useState(false)
   const bottom = (smooth) => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: smooth ? 'smooth' : 'instant' })
@@ -14,7 +12,7 @@ export default function Conversation({ chat, heard, line, working, listening, ex
   // Remarks that are not an answer, such as a microphone problem.
   const stray = !working && line.text && !line.told
   const reply = working && (
-    <li key="working" className="msg bot"><Orb busy /><div>{line.text ? <Response>{line.text}</Response> : <span className="shimmer">Working</span>}</div><button type="button" className="text" onClick={onStop}>Stop</button></li>
+    <li key="working" className="msg bot"><div>{line.text ? <Response>{line.text}</Response> : <span className="shimmer">Working</span>}{working.checking && <span className="shimmer checking"> Checking</span>}</div><button type="button" className="text" onClick={onStop}>Stop</button></li>
   )
   return (
     <div className="talk">
@@ -29,8 +27,8 @@ export default function Conversation({ chat, heard, line, working, listening, ex
           <ul role="log" aria-label="Conversation">
             {chat.map((m) => [
               m.who === 'you'
-                ? <li key={m.id} className="msg you"><p>{m.text}</p></li>
-                : <li key={m.id} className={`msg bot ${m.bad ? 'failed' : ''}`}><Orb /><div><Response>{m.text}</Response></div></li>,
+                ? <li key={m.id} className="msg you"><p>{m.text}{(m.docs?.length || m.pics) && <span className="with">{[...(m.docs || []).map((d) => d.name), ...(m.pics ? [m.pics === 1 ? 'A picture' : `${m.pics} pictures`] : [])].join(', ')}</span>}</p></li>
+                : <li key={m.id} className={`msg bot ${m.bad ? 'failed' : ''}`}><div><Response>{m.text}</Response>{m.page && <button type="button" className="open" onClick={() => onPage(m.page)}>{m.page.title}</button>}</div></li>,
               working?.mid === m.id && reply,
             ])}
             {working && !chat.some((m) => m.id === working.mid) && reply}

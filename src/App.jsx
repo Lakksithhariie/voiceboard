@@ -4,14 +4,17 @@ import { Excalidraw, CaptureUpdateAction, MainMenu, exportToBlob, exportToSvg, l
 import { api, WINDOW } from './api.js'
 import { merge as mergeList, mergeBoard, stamps } from './merge.js'
 import { iconFiles } from './icons.js'
-import { applyOp, audit, revert, describe, labels, brief, bounds, changes, sketch, setView, OPS } from './engine.js'
+import { applyOp, audit, revert, describe, labels, brief, outline, bounds, changes, sketch, setView, OPS } from './engine.js'
 import { createLine, startVoice, warmVad } from './voice.js'
 import { goodbye, instant, plain } from './instant.js'
 import { interruption, same, startable } from './interrupt.js'
 import { pauseFor } from './audio.js'
+import { carriesOn, papers, recall } from './memory.js'
 import { findTab } from './tabs.js'
 import { Native, SWITCHES } from './native.js'
 import Panel, { QUICK } from './Panel.jsx'
+import Page from './Page.jsx'
+import { ACCEPT, isNotes, isPaper, isPicture, open as openFile, shrink } from './files.js'
 import { Confirm, D, Icon, Response, Tip, Tips } from './ui.jsx'
 
 const ONCE = () => '1', byName = (t) => t.name
@@ -23,7 +26,7 @@ const STAMPS = new Set(['version', 'versionNonce', 'updated'])
 const YES = /^(yes|yeah|yep|ok|okay|sure|do it|go ahead|confirm)\b/i, NO = /^(no|nope|keep|cancel|stop|don'?t|never ?mind)\b/i
 const QUIET = /^ok(ay)?\.?$/i // how an agent signs off, not something to show
 const EXAMPLES = ['Draw how a password reset works', 'Open a new tab called Launch and brainstorm eight ideas', 'Diagram the architecture of github.com/expressjs/express']
-const pickFile = (accept) => new Promise((resolve) => { const i = Object.assign(document.createElement('input'), { type: 'file', accept }); i.onchange = () => resolve(i.files[0]); i.oncancel = () => resolve(null); i.click() })
+const pickFile = (accept, multiple = false) => new Promise((resolve) => { const i = Object.assign(document.createElement('input'), { type: 'file', accept, multiple }); i.onchange = () => resolve(multiple ? [...i.files] : i.files[0]); i.oncancel = () => resolve(null); i.click() })
 const download = (blob, name) => { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000) }
 
 export default function App() {
@@ -52,6 +55,7 @@ function Workspace({ initial, status, onKey }) {
   const [ready, setReady] = useState(false)
   const [empty, setEmpty] = useState(false)
   const [agents, setAgents] = useState(null)
+  const agentsRef = useRef(null); agentsRef.current = agents
   const [chosen, setProvider] = useState(() => { const p = localStorage.getItem('provider'); return p === 'codex' || p === 'opencode' ? p : null })
   // Until you choose, use a plan you already pay for.
   const provider = chosen || (!agents?.codex?.signedIn && agents?.opencode?.signedIn ? 'opencode' : 'codex')
@@ -69,10 +73,12 @@ function Workspace({ initial, status, onKey }) {
   const [mic, setMic] = useState('off')
   const [working, setWorking] = useState(null) // the request in progress: { board, mid }
   const busy = !!working
-  const [chatOpen, setChatOpen] = useState(() => (localStorage.getItem('chat') ?? (innerWidth >= 1000 ? '1' : '0')) === '1')
+  const [chatOpen, setChatOpen] = useState(() => localStorage.getItem('history') === '1')
   const [, redrawChat] = useState(0)
   const [clearing, setClearing] = useState(null)
   const [needsKey, setNeedsKey] = useState(false)
+  const [page, setPage_] = useState(null), pageRef = useRef(null)
+  const setPage = (v) => { pageRef.current = v; setPage_(v) }
   const levels = useRef([])
   const [micId, setMicId] = useState(() => localStorage.getItem('micId') || '')
   const micIdRef = useRef(micId)
@@ -80,7 +86,7 @@ function Workspace({ initial, status, onKey }) {
   const [renaming, setRenaming] = useState(null)
   const [closing, setClosing] = useState(null)
   const lastClosing = useRef(null); if (closing) lastClosing.current = closing
-  const undoStack = useRef([]), redoStack = useRef([]), recent = useRef([]), lately = useRef([]), timers = useRef({}), dirty = useRef(new Set())
+  const undoStack = useRef([]), redoStack = useRef([]), recent = useRef([]), timers = useRef({}), dirty = useRef(new Set())
   const queue = useRef([]), running = useRef(null), stopMic = useRef(null), jobRef = useRef(job)
   jobRef.current = job
 
@@ -426,6 +432,7 @@ function Workspace({ initial, status, onKey }) {
       return out
     }
     if (name === 'app') return appAction(args, group)
+    if (name === 'write_page') { setPage({ title: String(args.title || 'Notes'), text: String(args.text || '') }); return 'The page is open' }
     if (name === 'view') {
       const pickable = () => ex.current.getSceneElements().filter((e) => !e.containerId && !e.locked).map((e) => e.id)
       if (args.action === 'select') native.current.select(args.ids || [])
@@ -463,7 +470,8 @@ function Workspace({ initial, status, onKey }) {
       // Reveal new shapes one by one, so you can follow what is being drawn.
       const known = new Set(was.map((e) => e.id))
       let fresh = out.elements.filter((e) => !known.has(e.id) && !e.isDeleted && !e.containerId)
-      if (fresh.length > 1 && !boardId) fitTo(boardFocus(name, out, was), !!drawn)
+      // Background work leaves your view alone, unless there was nothing here to look at.
+      if (fresh.length > 1 && (!boardId || !was.some((e) => !e.isDeleted))) fitTo(boardFocus(name, out, was), !!drawn)
       if (drawn?.at && out.nodes && smooth()) { await glide(board, out, drawn.at, signal); const placed = new Set(out.nodes); fresh = fresh.filter((e) => !placed.has(e.id)) }
       else if (drawn) fresh = []
       if (fresh.length > 1 && smooth()) {
@@ -519,16 +527,11 @@ function Workspace({ initial, status, onKey }) {
     const i = m.re ? chat.findIndex((x) => x.id === m.re) : -1
     if (i < 0) chat.push(m); else chat.splice(i + 1, 0, m)
     setChat(board, chat)
-    if (m.re) { const q = chat.find((x) => x.id === m.re); if (q) lately.current = [...lately.current, { text: q.text, did: m.did || m.text }].slice(-6) }
     return m.id
   }
   const forget = (board, id) => setChat(board, (store.current.get(board)?.chat || []).filter((m) => m.id !== id))
-  // What was asked before, for the agent. A new chat starts from the last few requests anywhere, so "the same here" works.
-  const before = () => {
-    const chat = store.current.get(activeRef.current).chat, asked = new Map(chat.map((m) => [m.id, m]))
-    const mine = chat.filter((m) => m.re && asked.has(m.re)).map((m) => ({ text: asked.get(m.re).text, did: m.did || m.text })).slice(-6)
-    return mine.length ? mine : lately.current.slice(-3)
-  }
+  // The conversation, for the agent: this board's, and what was said last on the others.
+  const before = () => recall(store.current.get(activeRef.current).chat, tabsRef.current.filter((t) => t.id !== activeRef.current).map((t) => ({ name: t.name, chat: store.current.get(t.id)?.chat || [] })))
   // The request opened a tab of its own, so the conversation goes along.
   const follow = (me) => {
     const from = store.current.get(me.board), to = activeRef.current, q = from?.chat.find((m) => m.id === me.mid)
@@ -537,8 +540,7 @@ function Workspace({ initial, status, onKey }) {
     me.board = to; setWorking({ board: to, mid: me.mid })
   }
   const showChat = (open) => {
-    setChatOpen(open); localStorage.setItem('chat', open ? '1' : '0')
-    setTimeout(() => { if (ex.current?.getSceneElements().length) camera('fit') }, 120) // the free part of the board changed
+    setChatOpen(open); localStorage.setItem('history', open ? '1' : '0')
   }
   // onClick is for things a browser allows only from a real click, like a file picker.
   const confirm = (text, yes, onClick) => new Promise((resolve) => {
@@ -564,21 +566,45 @@ function Workspace({ initial, status, onKey }) {
     setLine({ kind: 'done', text: 'Stopped' })
   }
   // What any agent gets to see with a request.
-  const context = () => {
-    const s = ex.current.getAppState()
+  const context = (text) => {
+    const s = ex.current.getAppState(), named = (n) => text.toLowerCase().includes(n.toLowerCase()) || (/\b(same|copy|like|other|previous|last|all|both|every)\b.*\b(tabs?|boards?)\b/i.test(text))
     return {
-      boards: tabsRef.current.map((t) => (t.id === activeRef.current ? { name: t.name, open: true } : { name: t.name, contains: brief(store.current.get(t.id).elements) })),
+      boards: tabsRef.current.map((t) => (t.id === activeRef.current ? { name: t.name, open: true } : { name: t.name, ...(named(t.name) ? outline(store.current.get(t.id).elements) : { contains: brief(store.current.get(t.id).elements) }) })),
       map: describe(elementsOf(activeRef.current), s.selectedElementIds, recent.current, { pins: pinsOf(activeRef.current), seen: { x1: -s.scrollX, y1: -s.scrollY, x2: s.width / s.zoom.value - s.scrollX, y2: s.height / s.zoom.value - s.scrollY } }),
       pointed_at: pointed.current,
       screen: { zoom_percent: Math.round(s.zoom.value * 100), center: [Math.round(s.width / 2 / s.zoom.value - s.scrollX), Math.round(s.height / 2 / s.zoom.value - s.scrollY)], tool: s.activeTool.type, on: SWITCHES.filter((k) => ({ grid: s.gridModeEnabled, zen: s.zenModeEnabled, view_only: s.viewModeEnabled, snap: s.objectsSnapModeEnabled, stats: s.stats?.open, dark: s.theme === 'dark' })[k]) },
-      history: before(),
+      history: before(), docs: papers(store.current.get(activeRef.current).chat),
     }
   }
-  const submit = (raw, spokeAt = performance.now()) => {
-    const text = raw.trim()
+  // ---- one thought, even when you paused in the middle of it
+  const began = useRef(0), said$ = useRef(null), finished = useRef(null)
+  const REVERSIBLE = (n) => Object.hasOwn(OPS, n) || n === 'style' || n === 'show' || n === 'read_document'
+  const joins = (text) => {
+    const last = said$.current
+    if (!last || last.board !== activeRef.current || askRef.current || !carriesOn(last.text, text, began.current - last.at, tabsRef.current.map((t) => t.name))) return null
+    const me = running.current?.mid === last.mid ? running.current : finished.current?.mid === last.mid ? finished.current : null, waiting = queue.current.find((q) => q.mid === last.mid)
+    if (!waiting && (!me || me.ac.signal.aborted && !me.settled || !me.did.every(REVERSIBLE))) return null
+    return { last, me, waiting, text: `${last.text.replace(/[.\s…]+$/, '')} ${/^(?:I\b|[A-Z]{2})/.test(text) ? text : text[0].toLowerCase() + text.slice(1)}` }
+  }
+  // Start over with the whole sentence, so the first half never leaves its own guess behind.
+  const joinUp = ({ last, me, waiting, text }, spokeAt) => {
+    said$.current = { ...last, text, at: spokeAt }; setHeard({ text, live: false }); setShown(null)
+    const chat = store.current.get(last.board).chat
+    setChat(last.board, chat.filter((m) => m.re !== last.mid).map((m) => (m.id === last.mid ? { ...m, text } : m)))
+    if (waiting) { waiting.text = text; return }
+    if (me === running.current) { me.corrected = true; me.ac.abort(); askRef.current?.(false); release() } else { finished.current = null; opChain.current = opChain.current.catch(() => {}).then(() => revertGroup(me.group)) }
+    queue.current.unshift({ text, spokeAt, board: last.board, mid: last.mid, given: last.given }); pump()
+  }
+  // It is drawn and only being looked over. Whatever you say next is about the finished thing.
+  const settle_ = () => { const me = running.current; if (!me?.checking || me.settled) return; me.settled = true; me.ac.abort(); askRef.current?.(false); release() }
+  const submit = (raw, spokeAt, given) => {
+    const text = raw.trim(), typed = spokeAt === undefined
+    if (typed) spokeAt = performance.now()
     if (!text) return
+    const kin = typed ? null : joins(text)
     const early = running.current?.spec ? running.current : null
     setHeard({ text, live: false })
+    if (kin) { if (early) bin(early); return joinUp(kin, spokeAt) }
     if (early && same(early.text, text)) return commit(early, text, spokeAt)
     if (early) bin(early)
     const bye = goodbye(text)
@@ -593,8 +619,9 @@ function Workspace({ initial, status, onKey }) {
     }
     const said = plain(text)
     if (askRef.current && (YES.test(said) || NO.test(said))) return askRef.current(YES.test(said))
-    const hit = instant(text, tabsRef.current.map((t) => t.name))
+    const hit = given || givenRef.current.length ? null : instant(text, tabsRef.current.map((t) => t.name), redoStack.current.length > 0)
     if (hit) {
+      settle_(); said$.current = null
       if (hit.name === 'stop') return stopAll()
       if (hit.name === 'chat') { showChat(hit.args.open); setHeard({ text: '', live: false }); return setLine({ kind: 'done', text: '' }) }
       // Moving around shows for itself, so only a failure is worth a line in the chat.
@@ -606,10 +633,13 @@ function Workspace({ initial, status, onKey }) {
       return
     }
     setShown((s) => { pointed.current = s?.ids?.length ? s.ids : []; return null })
-    const now = running.current && !running.current.ac.signal.aborted ? running.current : null, kind = now ? interruption(text) : null
+    if (interruption(text) !== 'carry') given ||= takeGiven()
+    if (running.current && interruption(text) !== 'carry') settle_()
+    const now = running.current && !running.current.ac.signal.aborted ? running.current : null, kind = now ? (given ? 'add' : interruption(text)) : null
     if (kind === 'carry') { setHeard({ text: '', live: false }); return release() }
     if (kind === 'hold') { pause(8000); return setLine({ kind: 'working', text: 'Paused. Go on.' }) }
-    const board = activeRef.current, mid = tell(board, 'you', text)
+    const board = activeRef.current, mid = tell(board, 'you', text, given && { docs: given.docs, pics: given.images?.length || undefined })
+    said$.current = typed ? null : { text, at: spokeAt, board, mid, given }
     const leave = () => { now.ac.abort(); askRef.current?.(false); release() }
     if (kind === 'drop') { now.corrected = true; leave(); setLine({ kind: 'done', text: 'Taken back', told: true }); return tell(board, 'agent', 'Taken back. What would you like instead?', { re: mid, did: 'took it back' }) }
     if (kind === 'correct') {
@@ -623,7 +653,7 @@ function Workspace({ initial, status, onKey }) {
       now.aside = true; leave()
       for (const q of queue.current) tell(q.board, 'agent', 'Set aside', { re: q.mid })
       queue.current = [{ text, spokeAt, board, mid }]
-    } else { release(); queue.current.push({ text, spokeAt, board, mid }) }
+    } else { release(); queue.current.push({ text, spokeAt, board, mid, given }) }
     pump()
   }
   // ---- a head start: the agent begins on a short breath, but nothing it does reaches the
@@ -632,6 +662,7 @@ function Workspace({ initial, status, onKey }) {
   const commit = (me, text, spokeAt) => {
     pointed.current = answer.current?.ids || []; setShown(null)
     me.board = activeRef.current; me.mid = tell(me.board, 'you', text); me.spokeAt = spokeAt; me.spec = false
+    said$.current = { text, at: spokeAt, board: me.board, mid: me.mid }
     setWorking({ board: me.board, mid: me.mid }); setLine({ kind: 'working', text: me.caption || '' })
     me.go(); showDraft(me)
   }
@@ -639,18 +670,70 @@ function Workspace({ initial, status, onKey }) {
   const unsure = () => { if (running.current?.spec) bin(running.current) }
   const HARMLESS = ['view', 'chat', 'switch_board', 'stop']
   const onLull = (words, at) => {
-    const hit = instant(words, tabsRef.current.map((t) => t.name))
+    const hit = instant(words, tabsRef.current.map((t) => t.name), redoStack.current.length > 0)
     // Harmless to be wrong about these, so they need not wait for the end.
     if (hit && !askRef.current && (hit.name === 'stop' ? running.current && !running.current.spec : HARMLESS.includes(hit.name))) { unsure(); submit(words, at); taken.current = words; return }
-    if (hit || running.current || queue.current.length || askRef.current || tries.current >= 3 || goodbye(words) || !startable(words) || pauseFor(words) > 1000) return
+    if (hit || running.current || queue.current.length || askRef.current || tries.current >= 3 || goodbye(words) || !startable(words) || pauseFor(words) > 1000 || joins(words) || givenRef.current.length) return
     tries.current++
     pointed.current = answer.current?.ids || []
     queue.current.push({ text: words, spokeAt: at, board: activeRef.current, spec: true }); pump()
   }
+  // ---- notes, documents and pictures to draw from
+  const [given, setGiven_] = useState([]), givenRef = useRef([]), seen$ = useRef(new Map())
+  const setGiven = (fn) => { givenRef.current = fn(givenRef.current); setGiven_(givenRef.current) }
+  const give = (files) => {
+    for (const f of files.slice(0, 4 - Math.min(4, givenRef.current.length))) {
+      const id = uid()
+      setGiven((l) => [...l, { id, name: f.name || 'Picture', busy: true }])
+      openFile(f).then((got) => setGiven((l) => l.map((g) => (g.id === id ? { id, ...got } : g))), (e) => { setGiven((l) => l.filter((g) => g.id !== id)); setLine({ kind: 'error', text: e.message }) })
+    }
+  }
+  const giveNotes = (text) => setGiven((l) => [...l, { id: uid(), name: l.some((g) => g.name === 'Pasted notes') ? `Pasted notes ${l.length + 1}` : 'Pasted notes', text: text.slice(0, 40000), short: text.length > 40000 || undefined }].slice(-4))
+  const takeGiven = () => {
+    const l = givenRef.current.filter((g) => !g.busy)
+    if (!l.length) return undefined
+    setGiven((all) => all.filter((g) => g.busy))
+    return { docs: l.filter((g) => g.text).map(({ name, text }) => ({ name, text })), images: l.flatMap((g) => g.images || []).slice(0, 4) }
+  }
+  // Send works while a file is still being read: it goes when the reading is done.
+  const sendTyped = async (text) => {
+    const waiting = new Set(givenRef.current.filter((g) => g.busy).map((g) => g.id))
+    for (let i = 0; i < 600 && givenRef.current.some((g) => g.busy); i++) await new Promise((r) => setTimeout(r, 100))
+    // One could not be read, and the reason is on screen. Asking without it would only get a guess.
+    if (givenRef.current.filter((g) => !g.busy && waiting.has(g.id)).length < waiting.size) return false
+    submitRef.current(text || (givenRef.current.length ? 'Turn this into the drawing that shows it best' : ''))
+    return true
+  }
+  // A picture you selected on the board, or gave a moment ago, when the words are about it.
+  const pictures = async (text, fresh, board) => {
+    if (fresh?.length) { seen$.current.set(board, fresh); return fresh }
+    const s = ex.current.getAppState(), files = ex.current.getFiles(), picked = ex.current.getSceneElements().filter((e) => e.type === 'image' && s.selectedElementIds[e.id] && !e.customData?.icon && files[e.fileId]).slice(0, 2)
+    if (picked.length && /\b(this|that|these|those|it|picture|image|screenshot|photo|sketch|drawing)\b/i.test(text)) return (await Promise.all(picked.map((e) => shrink(files[e.fileId].dataURL).catch(() => null)))).filter(Boolean)
+    return /\b(picture|image|screenshot|photo|sketch|you missed|left out)\b/i.test(text) ? seen$.current.get(board) || [] : []
+  }
+  useEffect(() => {
+    const field = (e) => e.target.closest?.('input,textarea,[contenteditable=true]')
+    const paste = (e) => {
+      if (field(e) || !e.clipboardData) return
+      const papers = [...e.clipboardData.files].filter(isPaper), text = e.clipboardData.getData('text/plain')
+      if (!papers.length && !(isNotes(text) && !text.includes('\t'))) return
+      e.preventDefault(); e.stopImmediatePropagation()
+      if (papers.length) give(papers); else giveNotes(text)
+    }
+    const drag = (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault() }
+    const drop = (e) => {
+      const files = [...(e.dataTransfer?.files || [])], onBar = e.target.closest?.('.bar'), mine = files.filter((f) => isPaper(f) || (onBar && isPicture(f)))
+      if (onBar && files.length) e.preventDefault()
+      if (!mine.length) return
+      e.preventDefault(); e.stopImmediatePropagation(); give(mine)
+    }
+    window.addEventListener('paste', paste, true); window.addEventListener('dragover', drag, true); window.addEventListener('drop', drop, true)
+    return () => { window.removeEventListener('paste', paste, true); window.removeEventListener('dragover', drag, true); window.removeEventListener('drop', drop, true) }
+  }, [])
   const pointed = useRef([]), opChain = useRef(Promise.resolve())
   const pump = async () => {
     if (running.current || !queue.current.length) return
-    const { text, spokeAt, from, onto, spec, board, mid } = queue.current.shift()
+    const { text, spokeAt, from, onto, spec, board, mid, given } = queue.current.shift()
     const ac = new AbortController(), group = { steps: [] }
     const me = (running.current = { id: uid(), ac, group, spokeAt, board, mid, text: from || onto ? `${from || onto} (${text})` : text, did: [], working: new Set(), rolledBack: !!from, spec })
     me.ready = new Promise((r) => { me.go = r })
@@ -659,10 +742,14 @@ function Workspace({ initial, status, onKey }) {
     if (!spec) { setWorking({ board, mid }); setLine({ kind: 'working', text: '' }) }
     try {
       const ask = from ? `${text}\n(They said this to correct an earlier request: "${from}". That attempt has been taken back, so the board no longer has it. Do the earlier request again as corrected. Where the two disagree, on a number, a name or the kind of drawing, only the correction counts.)` : onto ? `${onto}\nWhile you were working on that, the user added: "${text}". Whatever you had finished is on the board already. Carry on from there and take this into account. If those words were not meant for you, just finish the request.` : text
-      const events = api.command({ ...engine.current, turnId: me.id, window: WINDOW, boardId: activeRef.current, text: ask, spec, ...context() }, ac.signal)
+      const images = await pictures(text, given?.images, activeRef.current), eyes = { ...engine.current }
+      // Some models cannot see. For this one request, use the quickest one of the same plan that can.
+      if (images.length) { const list = agentsRef.current?.[eyes.provider]?.models || []; if (list.length && !list.find((m) => m.id === eyes.model)?.sees) { const m = pickModel(list.filter((x) => x.sees)); if (!m) throw new Error('None of the models on this plan can see pictures.'); eyes.model = m } }
+      const events = api.command({ ...eyes, turnId: me.id, window: WINDOW, boardId: activeRef.current, text: ask, spec, ...context(text), given: given?.docs?.map((d) => d.name), images, look: pageRef.current ? [pageRef.current.title] : [] }, ac.signal)
       for await (const e of events) {
         if (ac.signal.aborted) break
         if (e.type === 'caption') caption = e.text
+        else if (e.type === 'check') { caption = e.text; me.checking = true; setWorking((w) => w && { ...w, checking: true }); setLine({ kind: 'working', text: caption || sayDone(me.did) }) }
         else if (e.type === 'text') { caption += e.text; if (!QUIET.test(caption.trim()) && !'IGNORED'.startsWith(caption.trim())) { me.caption = caption; if (!me.spec) setLine({ kind: 'working', text: caption }) } }
         else if (e.type === 'error') problems.push(e.message)
       }
@@ -673,16 +760,17 @@ function Workspace({ initial, status, onKey }) {
     me.draft = null; wipeDraft()
     if (QUIET.test(caption.trim())) caption = ''
     if (me.corrected) revertGroup(group)
-    else if (!ac.signal.aborted) {
-      const did = me.did, ignored = /^IGNORED/.test(caption.trim()) && !did.length
+    else if (!ac.signal.aborted || me.settled) {
+      const did = me.did.filter((n) => !n.startsWith('read_')), ignored = /^IGNORED/.test(caption.trim()) && !did.length
       const answered = did.includes('show') && did.length === 1
       const say = problems.length ? problems[0] : me.declined && !caption.trim() ? 'Kept. Nothing was deleted.' : ignored ? '' : answered ? '' : caption.trim() || (did.length ? sayDone(did) : 'I did not find anything to do there.')
-      setLine(problems.length ? { kind: 'error', text: say, told: true } : { kind: 'done', text: say, told: true })
+      if (!me.settled) setLine(problems.length ? { kind: 'error', text: say, told: true } : { kind: 'done', text: say, told: true, undo: did.some((n) => Object.hasOwn(OPS, n) || n === 'style') ? group : null })
       if (ignored) setHeard({ text: '', live: false })
       if (ignored) forget(me.board, me.mid)
-      else tell(me.board, 'agent', say || me.answer || 'Done', { re: me.mid, bad: !!problems.length || undefined, did: did.length ? `${did.join(', ')}. ${me.answer || say}` : say })
+      else tell(me.board, 'agent', say || me.answer || 'Done', { re: me.mid, page: me.page, bad: !!problems.length || undefined, did: did.length ? `${did.join(', ')}. ${me.answer || say}` : say })
     }
     else if (!me.merged) tell(me.board, 'agent', me.aside ? 'Set aside' : 'Stopped', { re: me.mid })
+    if (!me.corrected) finished.current = me
     release(); running.current = null; setWorking(null)
     pump()
   }
@@ -692,7 +780,7 @@ function Workspace({ initial, status, onKey }) {
   // What the microphone reports, in one place.
   const ears = useRef(null)
   ears.current = {
-    onStart: () => { tries.current = 0; taken.current = null; pause(); setHeard({ text: '', live: true }); api.warm(engine.current.provider, engine.current.model).catch(() => {}) },
+    onStart: () => { began.current = performance.now(); tries.current = 0; taken.current = null; pause(); setHeard({ text: '', live: true }); api.warm(engine.current.provider, engine.current.model).catch(() => {}) },
     phrases: () => [...tabsRef.current.map((t) => t.name), ...labels(elementsOf(activeRef.current))].slice(0, 50),
     onLevel: (v) => { levels.current.push(v); if (levels.current.length > 80) levels.current.shift() },
     onInterim: (t) => { if (held.current) pause(); if (running.current?.spec && !same(t, running.current.text)) unsure(); setHeard({ text: t, live: true }) },
@@ -797,7 +885,7 @@ function Workspace({ initial, status, onKey }) {
         me?.working.add(work)
         try {
           const result = await work
-          if (me) { me.working.delete(work); if (me.sketch?.callId === m.callId) me.sketch = null; if (me.draft) showDraftRef.current(me); me.first ||= performance.now() - me.spokeAt; me.did.push(m.name); if (m.name === 'show') me.answer = m.args.text; if (m.name === 'new_board') follow(me) }
+          if (me) { me.working.delete(work); if (me.sketch?.callId === m.callId) me.sketch = null; if (me.draft) showDraftRef.current(me); me.first ||= performance.now() - me.spokeAt; me.did.push(m.name); if (m.name === 'show') me.answer = m.args.text; if (m.name === 'write_page') me.page = { title: m.args.title, text: m.args.text }; if (m.name === 'new_board') follow(me) }
           const since = me && me.did.length === 1 ? Math.round(me.first) : 0
           api.opResult({ id: m.id, result: since ? { since, value: result } : result })
         } catch (e) { api.opResult({ id: m.id, error: e.message }) }
@@ -812,6 +900,8 @@ function Workspace({ initial, status, onKey }) {
   }, [ready])
 
   useEffect(() => { saveIndex() }, [])
+
+  const pick = async () => { const files = await pickFile(ACCEPT, true); if (files?.length) give(files) }
 
   // Excalidraw reads this once. Kept, because the board it came from may be deleted later.
   const firstRef = useRef(null), first = (firstRef.current ||= store.current.get(initial.active))
@@ -853,28 +943,33 @@ function Workspace({ initial, status, onKey }) {
           <MainMenu><MainMenu.DefaultItems.SaveAsImage /><MainMenu.DefaultItems.Export /><MainMenu.DefaultItems.SearchMenu /><MainMenu.DefaultItems.Help /><MainMenu.DefaultItems.ClearCanvas /></MainMenu>
         </Excalidraw>
 
-        {empty && !chatOpen && !busy && !heard.text && (
+        {empty && !chatOpen && !busy && !heard.text && !given.length && !page && (
           <div className="hint">
             <h2>Say what you want on the board</h2>
             {EXAMPLES.map((x) => <button key={x} onClick={() => submit(x)}>{x}</button>)}
+            <button onClick={pick}>Turn notes, a document or a screenshot into a drawing</button>
           </div>
         )}
+
+        {page && <Page page={page} onClose={() => setPage(null)} />}
 
         {shown && <Pointer quiet={chatOpen} shown={shown} api={ex.current} onClose={() => setShown(null)} />}
 
       </main>
         <Panel
           heard={heard} line={line} mic={mic} levels={levels} busy={busy} job={job} ask={ask}
-          chatOpen={chatOpen} onChat={showChat} chat={store.current.get(active)?.chat || []} working={working?.board === active ? working : null}
-          boardId={active} title={tabs.find((t) => t.id === active)?.name} examples={EXAMPLES} onClear={() => setClearing(active)} onNew={() => { newBoard(); quiet() }}
+          open={chatOpen} onOpen={showChat} chat={store.current.get(active)?.chat || []} working={working?.board === active ? working : null}
+          boardId={active} title={tabs.find((t) => t.id === active)?.name} examples={EXAMPLES} onClear={() => setClearing(active)}
+          given={given} onGive={give} onNotes={giveNotes} onPick={pick} onDrop={(id) => setGiven((l) => l.filter((g) => g.id !== id))}
+          onPage={setPage} onUndo={() => submit('Undo')}
           agents={agents} provider={provider} model={model}
           micId={micId} onMicId={chooseMic}
-          onProvider={chooseProvider} onModel={chooseModel} onRefresh={refresh}
+          onProvider={chooseProvider} onModel={chooseModel} 
           onLogin={async () => { const login = await api.codexLogin(); setAgents((a) => ({ ...a, codex: { ...a.codex, login } })) }}
           onLogout={() => (provider === 'codex' ? api.codexLogout() : api.opencodeLogout()).then(refresh)}
           onKey={(key) => api.opencodeLogin(key).then(refresh)}
           web={web} onWebKey={(key) => api.setWebKey(key).then(() => setWeb(!!key))}
-          onMic={toggleMic} onSubmit={submit} onStop={stopAll} onStopJob={() => api.stopJob()} onAnswer={(v) => askRef.current?.(v, true)}
+          onMic={toggleMic} onSubmit={sendTyped} onStop={stopAll} onStopJob={() => api.stopJob()} onAnswer={(v) => askRef.current?.(v, true)}
           onSize={(h, p, w) => { panel.current = { h, w, ...p } }}
         />
       </div>
@@ -916,7 +1011,7 @@ function Pointer({ quiet, shown, api: a, onClose }) {
   if (r) {
     // Beside the shape, on whichever side hides the least.
     const cx = r.x + r.w / 2 - W / 2, cy = r.y + r.h / 2 - H / 2
-    const host = document.querySelector('.panel')?.getBoundingClientRect(), stage = document.querySelector('.pointer')?.getBoundingClientRect()
+    const host = document.querySelector('.bar')?.getBoundingClientRect(), stage = document.querySelector('.pointer')?.getBoundingClientRect()
     const avoid = [...box.all, ...(host && stage ? [{ x: host.left - stage.left, y: host.top - stage.top, w: host.width, h: host.height }] : [])]
     const cost = ([x, y]) => avoid.reduce((sum, q) => sum + Math.max(0, Math.min(x + W, q.x + q.w) - Math.max(x, q.x)) * Math.max(0, Math.min(y + H, q.y + q.h) - Math.max(y, q.y)), 0)
     const spots = [[r.x + r.w + 26, cy], [cx, r.y - H - 22], [cx, r.y + r.h + 22], [r.x - 26 - W, cy]].map(([x, y]) => [Math.max(12, Math.min(box.W - W - 12, x)), Math.max(70, Math.min(box.H - H - 12, y))])

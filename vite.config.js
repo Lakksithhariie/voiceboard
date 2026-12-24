@@ -13,6 +13,7 @@ const squeeze = { name: 'squeeze', closeBundle: { order: 'post', sequential: tru
 
 export default defineConfig({
   plugins: [react(), fonts, squeeze],
-  build: { chunkSizeWarningLimit: 6000 },
+  // The PDF reader's worker ends in .mjs, which some servers do not know as a script.
+  build: { chunkSizeWarningLimit: 6000, rollupOptions: { output: { assetFileNames: (a) => (a.names?.[0]?.endsWith('.mjs') ? 'assets/[name]-[hash].js' : 'assets/[name]-[hash][extname]') } } },
   server: { proxy: { '/api': { target: 'http://127.0.0.1:8820', ws: true } } },
 })

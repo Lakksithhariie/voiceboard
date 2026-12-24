@@ -1,7 +1,7 @@
 {
   "name": "voiceboard",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Talk to an Excalidraw whiteboard",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/Lakksithhariie/voiceboard.git" },
@@ -21,6 +21,7 @@
     "@vitejs/plugin-react": "^6.4.0",
     "elkjs": "^0.12.2",
     "onnxruntime-web": "^1.31.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "vite": "^8.4.5",

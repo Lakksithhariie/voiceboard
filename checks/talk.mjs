@@ -1,7 +1,7 @@
 // Talking while it draws. Usage: node checks/talk.mjs <port> <case>
 import {createRequire} from 'module';const {chromium}=createRequire(import.meta.url)('playwright');const [,,port,which]=process.argv;
 const b=await chromium.launch(),p=await b.newPage({viewport:{width:1440,height:860}});p.on('pageerror',e=>console.log('PAGEERR',e.message));p.on('console',m=>m.type()==='error'&&!/unload/.test(m.text())&&console.log('CON',m.text().slice(0,200)));
-await p.goto('http://127.0.0.1:'+port);await p.waitForFunction(()=>window.__board?.native);await p.waitForTimeout(400);
+await p.addInitScript(()=>localStorage.setItem('history','1'));await p.goto('http://127.0.0.1:'+port);await p.waitForFunction(()=>window.__board?.native);await p.waitForTimeout(400);
 const hear=(n,...a)=>p.evaluate(([n,a])=>{window.__board.ears()[n](...a)},[n,a]),now=()=>p.evaluate(()=>performance.now()),wait=ms=>p.waitForTimeout(ms);
 const words=()=>p.evaluate(()=>window.__board.api.getSceneElements().filter(e=>e.text&&!e.customData?.draft).map(e=>e.text.replace(/\n/g,' '))),shapes=()=>p.evaluate(()=>window.__board.api.getSceneElements().filter(e=>e.type!=='text'&&e.type!=='arrow').length);
 const idle=()=>p.waitForFunction(()=>!window.__board.busy(),null,{timeout:45000});const chat=()=>p.evaluate(()=>[...document.querySelectorAll('.msg')].map(e=>e.innerText.trim().replace(/\s+/g,' ').slice(0,80)));
@@ -19,6 +19,8 @@ const cases={
  async more(){await say('Draw a three step signup flow.');await begun();await say('Also add a note that says needs email.');await idle();await show('also');},
  async other(){await say('Draw a detailed eight step order pipeline from cart to delivery.');await begun();await say('Draw a mind map about coffee with four branches.');await idle();await show('new request');},
  async mix(){await say('Draw a signup flow with five steps.');await wait(700);await say('For a mobile banking app.');await idle();await show('mix');},
+ async checking(){await say('Draw a signup flow with email, password and confirmation, make confirmation green, and add a note saying free trial.');await p.waitForFunction(()=>/Checking/.test(document.body.innerText),null,{timeout:30000});await say('Rename password to passcode.');await idle();await show('spoke during the check');},
+ async undone(){await say('Draw a signup flow with email, password and confirmation, make confirmation green, and add a note saying free trial.');await p.waitForFunction(()=>/Checking/.test(document.body.innerText),null,{timeout:30000});await say('Undo.');await idle();await wait(1200);await show('undo during the check, so an empty board');},
  async stop(){await say('Draw a detailed eight step order pipeline from cart to delivery.');await begun();const t=await now();await hear('onStart');await hear('onInterim','Stop');await hear('onLull','Stop',await now());await p.waitForFunction(()=>!window.__board.busy());console.log('stopped after',Math.round(await now()-t),'ms');await hear('onFinal','Stop.',await now(),true);await show('stop');},
 };
 await cases[which]();const m=await p.evaluate(()=>window.__board.run('read_board',{}));console.log('   problems:',/PROBLEMS NOW: (.*)/.exec(typeof m==='string'?m:m.said)?.[1]||'none');await b.close();

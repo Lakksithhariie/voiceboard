@@ -1,4 +1,4 @@
-import {createRequire} from 'module';const {chromium}=createRequire(import.meta.url)('playwright');const [,,port,seed0]=process.argv;let seed=Number(seed0);const rnd=n=>{seed=(seed*1103515245+12345)%2147483648;return Math.floor(seed/2147483648*n)},pick=a=>a[rnd(a.length)];
+import {createRequire} from 'module';const {chromium}=createRequire(import.meta.url)('playwright');const [,,port,seed0]=process.argv;let seed=Number(seed0||1);const rnd=n=>{seed=(seed*1103515245+12345)%2147483648;return Math.floor(seed/2147483648*n)},pick=a=>a[rnd(a.length)];
 const b=await chromium.launch(),p=await b.newPage({viewport:{width:1440,height:860}});p.on('pageerror',e=>console.log('PAGEERR',e.message));await p.emulateMedia({reducedMotion:'reduce'});
 await p.goto('http://127.0.0.1:'+port);await p.waitForFunction(()=>window.__board?.native);await p.waitForTimeout(400);
 const run=(n,a)=>p.evaluate(async([n,a])=>{const t=performance.now();try{const r=await window.__board.run(n,a);return{r:typeof r==='string'?r:JSON.stringify(r),ms:performance.now()-t}}catch(e){return{r:'ERR '+e.message,ms:0}}},[n,a]);

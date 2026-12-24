@@ -57,12 +57,18 @@ export class Vault {
 }
 
 const GONE = /model.{0,60}(not supported|not found|does not exist|not available|no access|unavailable)|(do(es)? not have access|unsupported).{0,40}model/i
-const friendly = (text, provider) => {
+export const friendly = (text, provider) => {
   let t = String(text || 'The model could not finish.')
   try { const j = JSON.parse(t.slice(t.indexOf('{'))); t = j.error?.message || j.detail || j.message || t } catch {}
   if (/usage.?limit|usage_limit/i.test(t)) return provider === 'codex' ? 'You have reached your ChatGPT plan’s limit for now. Switch agent in settings to keep going.' : `This plan has reached its limit for now. ${t.slice(0, 120)}`
+  const wait = /requested (\d+)s retry delay/.exec(text)?.[1]
+  if (wait || /concurrency limit|rate limit|too many requests|overloaded/i.test(t)) return `This model is busy right now. ${wait > 120 ? 'Try again later' : wait ? `Try again in ${wait} seconds` : 'Try again in a moment'}, or pick another model in settings.`
   return t.split('\n')[0].slice(0, 220)
 }
+
+// A service that is busy for a moment says no at once and yes a second later. Nothing has been
+// drawn by then, so ask again quickly. One that wants a longer wait is reported instead.
+const AGAIN = { maxRetries: 3, maxRetryDelayMs: 4000 }
 
 export class Pi {
   constructor({ dataDir }) {
@@ -76,7 +82,7 @@ export class Pi {
   async signedIn(account) { return !!(await this.vault.read(ACCOUNTS[account])) }
   list(account) {
     return this.models.getModels(ACCOUNTS[account]).filter((m) => offered[account](m) && !this.gone.has(`${account} ${m.id}`)).sort(order)
-      .map((m) => ({ id: account === 'opencode' ? `opencode-go/${m.id}` : m.id, name: tidy(m.name || m.id.split('/').pop()) }))
+      .map((m) => ({ id: account === 'opencode' ? `opencode-go/${m.id}` : m.id, name: tidy(m.name || m.id.split('/').pop()), sees: !!m.input?.includes('image') }))
   }
   async status(account) {
     const signedIn = await this.signedIn(account)
@@ -116,7 +122,7 @@ export class Pi {
     const reasoning = effort(model, false)
     const agent = new Agent({
       initialState: { systemPrompt: system, model, thinkingLevel: reasoning || 'off', tools: tools.map(({ run, ...t }) => ({ ...t, label: t.name, execute: async (_, args) => { if (++calls > most) throw new Error('That is enough. Finish with what you have.'); return { content: [{ type: 'text', text: JSON.stringify(await run(args)) }], details: null } } })) },
-      streamFn: (m, context, options) => this.models.streamSimple(m, context, { ...options, maxTokens: 9000 }),
+      streamFn: (m, context, options) => this.models.streamSimple(m, context, { ...options, ...AGAIN, maxTokens: 9000 }),
       sessionId: `${this.id}-help`, toolExecution: 'sequential', finishTurn: () => (signal.aborted || calls > most + 3 ? { action: 'end' } : undefined), identity: { userAgent: { custom: 'voiceboard/0.3 pi-ai' }, attribution: { name: 'voiceboard', url: 'http://localhost' } },
     })
     agent.subscribe((e) => { if (e.type === 'message_end' && e.message.role === 'assistant') { said = e.message.content.filter((c) => c.type === 'text').map((c) => c.text).join('').trim() || said; if (e.message.stopReason === 'error') wrong = e.message.errorMessage || 'The model could not finish.' } })
@@ -128,9 +134,9 @@ export class Pi {
     return said
   }
 
-  // One request. The board state is always in the prompt, so each request starts clean:
-  // nothing old piles up, and the long instructions stay cached between requests.
-  async run({ account, model: id, extra = [], text, deep, signal, call, onDraft, onText, onUse }) {
+  // One request. The board and the conversation are always in the prompt, so each request
+  // starts clean: old boards never pile up, and the long instructions stay cached between requests.
+  async run({ account, model: id, extra = [], text, images = [], deep, signal, call, onDraft, onText, onUse }) {
     id = String(id).replace(/^opencode-go\//, '') // the name OpenCode itself uses
     const model = this.models.getModel(ACCOUNTS[account], id)
     if (!model) throw new Error('Pick a model in settings.')
@@ -149,7 +155,7 @@ export class Pi {
     const tools = withCaption([...CANVAS_TOOLS, DELEGATE, ...extra]).map((t) => ({ ...t, label: t.name, execute: async (callId, args) => ({ content: [{ type: 'text', text: (await start(callId, t.name, args)).text }], details: null }) }))
     const agent = new Agent({
       initialState: { systemPrompt: HARNESS_SYSTEM, model, thinkingLevel: reasoning || 'off', tools },
-      streamFn: (m, context, options) => this.models.streamSimple(m, context, { ...options, maxTokens: 9000 }),
+      streamFn: (m, context, options) => this.models.streamSimple(m, context, { ...options, ...AGAIN, maxTokens: 9000 }),
       // The same id for the same model and effort lets the provider reuse its cache.
       sessionId: `${this.id}-${reasoning || 'off'}`, toolExecution: 'sequential', finishTurn: () => (done || stop.signal.aborted ? { action: 'end' } : undefined), identity: { userAgent: { custom: 'voiceboard/0.3 pi-ai' }, attribution: { name: 'voiceboard', url: 'http://localhost' } },
     })
@@ -175,7 +181,7 @@ export class Pi {
     alive()
     try {
       if (signal.aborted) return
-      await agent.prompt(text)
+      await agent.prompt(text, images.map((x) => ({ type: 'image', data: x.data, mimeType: x.mime })))
     } finally { clearTimeout(timer); signal.removeEventListener('abort', abort) }
     if (signal.aborted) return
     if (late) throw new Error('The model took too long, so I stopped it.')

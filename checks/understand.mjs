@@ -22,7 +22,7 @@ const T=[
  ['Connect the chatbot answer to the start of Copilot and label it upgrades to',(o,n)=>link(n,'c3','p1')],
 ];
 let ok=0,clean=0,ms=[],n=0;
-for(const [i,[t,good,prep]] of T.entries()){if(i%N!==P)continue;await board();
+for(const [i,[t,good,prep]] of T.entries()){if(i%N!==P||(process.env.ONLY&&!new RegExp(process.env.ONLY,'i').test(t)))continue;await board();
  if(prep)await p.evaluate(()=>{const a=window.__board.api,E=a.getSceneElementsIncludingDeleted(),T=E.find(e=>e.id==='c3'),q=E.find(e=>e.id==='p3');a.updateScene({elements:E.map(e=>e.id==='p3'||e.containerId==='p3'?{...e,x:e.x+T.x+40-q.x,y:e.y+T.y+25-q.y,version:e.version+1}:e)})});
  await p.waitForTimeout(250);const o=await get(),t0=Date.now();await p.evaluate(t=>window.__board.ears().onFinal(t,performance.now(),true),t);await p.waitForTimeout(150);await p.waitForFunction(()=>!window.__board.busy(),null,{timeout:40000}).catch(()=>console.log('SLOW',t));ms.push(Date.now()-t0);
  const now=await get(),m=await run('read_board'),bad=/PROBLEMS NOW: (.*)/.exec(m)?.[1],r=!!good(o,now);n++;ok+=r;clean+=!bad;

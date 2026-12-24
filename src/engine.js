@@ -546,6 +546,8 @@ function makeEdges(doc, edges, ids = new Map()) {
 export const OPS = {
   async create_diagram(doc, { title, direction, nodes = [], edges = [], sections = [], icons }) {
     if (!nodes.length) throw new Error('No shapes given')
+    // A dash means "unlike the others". When every arrow has one, it means nothing.
+    if (edges.length > 2 && edges.every((e) => e.line)) edges = edges.map(({ line, ...e }) => e)
     let [x, y] = freeSpot(doc)
     if (title) {
       const t = buildText({ id: doc.freeId('title'), text: title, x, y })
@@ -836,10 +838,21 @@ export const OPS = {
   },
 
   async add_shapes(doc, { nodes = [], edges = [] }) {
-    need(doc, nodes.flatMap((n) => [n.near, n.in]).filter((id) => id && !nodes.some((m) => m.id === id)))
+    // A neighbour given by its words is found. One that does not exist only costs the thing its
+    // favourite place, never its place on the board.
+    const known = (id) => !id || nodes.some((m) => m.id === id) || doc.get(id) ? id : doc.live().find((e) => (isShape(e) || isFrame(e)) && plain(doc.label(e)) === plain(id))?.id
+    nodes = nodes.map((n) => ({ ...n, near: known(n.near), in: known(n.in) }))
     // Sent again with the same id and words, it is the one on the board, not a second one.
     const same = nodes.filter((n) => { const e = doc.get(n.id); return e && isShape(e) && plain(doc.label(e)) === plain(n.label) })
     nodes = nodes.filter((n) => !same.includes(n))
+    // A step between two shapes takes over the arrow that joined them, whichever way it points.
+    for (const n of nodes) {
+      const [a, b] = (Array.isArray(n.between) ? n.between : []).map(known)
+      if (!a || !b || a === b) continue
+      const old = doc.arrows().find((x) => { const p = x.startBinding?.elementId, q = x.endBinding?.elementId; return (p === a && q === b) || (p === b && q === a) })
+      if (!old) { n.near ||= a; continue }
+      for (const [from, to] of [[old.startBinding.elementId, n.id], [n.id, old.endBinding.elementId]]) if (!edges.some((e) => e.from === from && e.to === to)) edges = [...edges, { from, to }]
+    }
     const before = new Set(doc.live().map((e) => e.id))
     const ids = makeNodes(doc, nodes), asked = new Map(nodes.map((n) => [ids.get(n.id), n]))
     if (doc.live().some((e) => e.customData?.icon)) for (const id of ids.values()) dress(doc, id)
@@ -950,6 +963,22 @@ export const OPS = {
       }
     }
     return `Deleted ${ids.length}`
+  },
+  // Brings deleted things back as they were, with the arrows whose other end is still there.
+  async restore_items(doc, { ids = [] }) {
+    const back = new Set(), dead = (id) => { const e = doc.map.get(id); return e?.isDeleted && !e.customData?.undone ? e : null }
+    const find = (id) => dead(id) || lost(doc.all()).map((x) => dead(x.id)).find((e) => wordsOf(doc, e).toLowerCase() === String(id).toLowerCase())
+    const revive = (e) => { back.add(e.id); doc.patch(e.id, { isDeleted: false, frameId: e.frameId && doc.get(e.frameId) ? e.frameId : null }); for (const b of e.boundElements || []) if (b.type === 'text' && dead(b.id)) doc.patch(b.id, { isDeleted: false }) }
+    const wanted = [...new Set(ids.map(find))]
+    if (!ids.length || wanted.some((e) => !e)) throw new Error(`Not among the deleted things. These can come back: ${lost(doc.all()).map((x) => x.id).join(', ') || 'none'}`)
+    for (const e of wanted) { revive(e); if (!isArrow(e)) for (const r of doc.all()) if (r.isDeleted && r.customData?.rides && r.groupIds?.[0] && r.groupIds[0] === e.groupIds?.[0]) revive(r) }
+    // Somebody may have taken the place since.
+    settle(doc, new Set([...back].filter((id) => !isArrow(doc.get(id)) && !doc.get(id).containerId)))
+    const arrows = doc.all().filter((a) => isArrow(a) && (back.has(a.id) || (a.isDeleted && !a.customData?.undone && [a.startBinding?.elementId, a.endBinding?.elementId].some((id) => back.has(id)))) && doc.get(a.startBinding?.elementId) && doc.get(a.endBinding?.elementId))
+    const joined = (a) => doc.arrows().some((b) => b.id !== a.id && b.startBinding?.elementId === a.startBinding.elementId && b.endBinding?.elementId === a.endBinding.elementId)
+    for (const a of arrows) { if (joined(a)) { if (back.has(a.id)) doc.patch(a.id, { isDeleted: true }); continue } if (doc.map.get(a.id).isDeleted) revive(doc.map.get(a.id)); for (const b of [a.startBinding, a.endBinding]) { const s = doc.get(b.elementId); if (!s.boundElements?.some((r) => r.id === a.id)) doc.patch(s.id, { boundElements: [...(s.boundElements || []), { id: a.id, type: 'arrow' }] }) } }
+    reroute(doc, arrows.map((a) => doc.get(a.id)).filter(Boolean))
+    return `Brought back ${wanted.length}`
   },
   async clear_board(doc) { for (const e of doc.live()) doc.patch(e.id, { isDeleted: true }); return 'Cleared' },
 
@@ -1331,7 +1360,7 @@ export function revert(elements, undo) {
   for (const { id, before } of undo) {
     const now = map.get(id)
     if (before) map.set(id, { ...bump(before, {}), version: (now?.version || before.version) + 1 })
-    else if (now) map.set(id, bump(now, { isDeleted: true }))
+    else if (now) map.set(id, bump(now, { isDeleted: true, customData: { ...now.customData, undone: true } })) // never "deleted by the user"
   }
   const all = [...map.values()]
   if (!undo.order) return all
@@ -1347,6 +1376,14 @@ export function changes(was, now) {
   const order = was.map((e) => e.id), after = now.map((e) => e.id).filter((id) => old.has(id))
   if (order.some((id, i) => id !== after[i])) undo.order = order
   return undo
+}
+
+// Things that were on the board and were deleted, latest first.
+const wordsOf = (doc, e) => { const t = e.boundElements?.map((b) => doc.map.get(b.id)).find((x) => x?.type === 'text'); return String(isFrame(e) ? e.name || 'Frame' : e.type === 'text' ? e.originalText || e.text || '' : t?.originalText || t?.text || '').replace(/\s+/g, ' ').trim() }
+export function lost(elements, most = 10) {
+  const doc = new Doc(elements), name = (id) => { const e = doc.map.get(id); return e && wordsOf(doc, e) }
+  return elements.filter((e) => e.isDeleted && !e.containerId && !e.customData?.undone && !e.customData?.draft && !e.customData?.rides && (isShape(e) || isFrame(e) || e.type === 'text') && wordsOf(doc, e)).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, most)
+    .map((e) => ({ id: e.id, words: wordsOf(doc, e).slice(0, 80), arrows: elements.filter((a) => isArrow(a) && a.isDeleted && !a.customData?.undone && [a.startBinding?.elementId, a.endBinding?.elementId].includes(e.id)).map((a) => `${name(a.startBinding?.elementId) || '?'} -> ${name(a.endBinding?.elementId) || '?'}`).slice(0, 6) }))
 }
 
 // What the agent sees: the board as you would describe it, never raw Excalidraw JSON.
@@ -1370,7 +1407,7 @@ export function describe(elements, selected = {}, recent = [], { pins, seen } = 
       const cells = b.ids.map((id) => doc.get(id)).filter((e) => e.customData?.kind !== 'mark' && !isArrow(e) && e.type !== 'line')
       if (cells.length > 3 && cells.filter((e) => e.type === 'rectangle').length >= cells.length - 1) {
         // A table: one line a row.
-        out.push(`${pad}TABLE | ${at(b)}`)
+        out.push(`${pad}TABLE | ${at(b)} | to put something beside it, use one of its cells for near`)
         const rows = new Map()
         for (const e of cells.map((c) => ({ ...boxOf(c), el: c })).sort((p, q) => p.y1 - q.y1 || p.x1 - q.x1)) { const k = [...rows.keys()].find((y) => Math.abs(y - e.y1) < 2) ?? e.y1; rows.set(k, [...(rows.get(k) || []), e]) }
         for (const row of rows.values()) { left -= row.length; out.push(`${pad}  ${row.sort((p, q) => p.x1 - q.x1).map(({ el: e }) => `${e.id} ${words(e)}${colorName(e) === 'none' ? '' : ` ${colorName(e)}`}`).join(' ; ')}`) }
@@ -1387,7 +1424,7 @@ export function describe(elements, selected = {}, recent = [], { pins, seen } = 
   write(null, 0)
   if (left < 0) out.push(`(${-left} more things not listed)`)
   const arrows = doc.arrows().filter((a) => !a.groupIds?.length || a.startBinding || a.endBinding).slice(0, 300).map((a) => `${a.id}: ${a.startBinding?.elementId || `[${r(a.x)},${r(a.y)}]`} -> ${a.endBinding?.elementId || `[${r(a.x + a.points.at(-1)[0])},${r(a.y + a.points.at(-1)[1])}]`}${doc.label(a) ? ` ${words(a)}` : ''}${a.strokeStyle && a.strokeStyle !== 'solid' ? ` ${a.strokeStyle}` : ''}`)
-  const wrong = problems(doc), cards = doc.shapes().filter((e) => e.customData?.rides), areas = doc.live().filter((e) => e.customData?.area)
+  const gone = lost(elements), wrong = problems(doc), cards = doc.shapes().filter((e) => e.customData?.rides), areas = doc.live().filter((e) => e.customData?.area)
   return [
     out.length ? 'Each line: id | kind "words" | left,top width x height | extras. Things inside a frame are indented under it. y grows downwards.' : 'The board is empty.', ...out,
     arrows.length && `ARROWS\n${arrows.join('\n')}`,
@@ -1396,9 +1433,15 @@ export function describe(elements, selected = {}, recent = [], { pins, seen } = 
     `SELECTED: ${ids(Object.keys(selected).filter((id) => selected[id] && doc.get(id) && !doc.get(id).customData?.icon)) || 'nothing'}`,
     recent.length && `CHANGED LAST: ${ids(recent.filter((id) => doc.get(id) && !doc.get(id).containerId), 20) || 'nothing'}`,
     hand.length && `PLACED BY THE USER (move only when asked): ${ids(hand)}`,
+    gone.length && `DELETED EARLIER (restore_items brings them back with their arrows): ${gone.map((g) => `${g.id} "${g.words}"${g.arrows.length ? ` (${g.arrows.join(', ')})` : ''}`).join('; ')}`,
     hidden.length && `OFF SCREEN: ${ids(hidden)}`,
     wrong.length && `PROBLEMS NOW: ${wrong.slice(0, 8).map((p) => p.text).join('; ')}. fix_layout repairs these.`,
   ].filter(Boolean).join('\n')
+}
+// Another tab in a few lines: what is on it and what is joined to what.
+export function outline(elements) {
+  const doc = new Doc(elements), name = (id) => doc.get(id) && doc.label(doc.get(id)).replace(/\s+/g, ' ')
+  return { things: brief(elements), arrows: doc.arrows().map((a) => [name(a.startBinding?.elementId), name(a.endBinding?.elementId), doc.label(a)]).filter(([a, b]) => a && b).slice(0, 60).map(([a, b, l]) => `${a} -> ${b}${l ? ` (${l})` : ''}`) }
 }
 // The same checks the layout uses, on whatever is on the board now.
 export function audit(elements) {

@@ -2,10 +2,13 @@
 
 Talk to an [Excalidraw](https://github.com/excalidraw/excalidraw) whiteboard. Say what you want, and an agent draws it while you watch. Answers appear on screen, never as speech.
 
-![The microphone is on: a spoken request appears word by word in the chat, beside a checkout diagram](docs/screenshot.png)
+![The microphone is on: a spoken request appears word by word in the bar, under a checkout diagram](docs/screenshot.png)
 
 - **Speak or type.** "Draw how checkout works", "make the database yellow", "no, put it on the left".
 - **Drawn live and kept tidy.** Shapes appear while the agent is still writing them. Code decides the positions, so things do not overlap and arrows go round.
+- **It remembers.** "From now on, databases are green" holds for the whole conversation, on every tab. Pause in the middle of a sentence and it waits for the rest.
+- **It checks its work.** A request with several parts is compared with the real board before it counts as done. It fixes what is missing, or says so.
+- **Give it something.** Paste notes or a screenshot, or add a PDF, Word, PowerPoint or text file, and get a drawing. Or turn a board into a summary or a task list you can copy.
 - **Many kinds of drawing.** Flows, architecture, sequences, schemas, class diagrams, swimlanes, timelines, charts, mind maps, trees and more.
 - **Still Excalidraw.** Draw, drag and edit by hand at any time. What you place yourself stays put.
 - **Yours.** It runs on your machine and keeps boards, chats and keys in one folder there.
@@ -40,7 +43,8 @@ Browsers allow the microphone only on `localhost` or over HTTPS.
 
 - Boards, chats, keys and sign-ins stay in `data/`. Git ignores that folder.
 - While the microphone is on, detected speech goes to AssemblyAI, with some words from your boards as spelling hints.
-- Each request sends your words, the open board, the names and contents of your other tabs and the last few messages to the model provider you chose.
+- Each request sends your words, the open board, the names and contents of your other tabs and the conversation so far to the model provider you chose.
+- Documents are opened in your browser. Their text, or pictures of scanned pages, goes to that provider with your request, and the text is kept with the chat in `data/`.
 - Web search sends its queries and page addresses to TinyFish.
 - Logs never hold what you said or drew.
 
@@ -61,6 +65,13 @@ To keep it running on a Linux server, start from [`docs/voiceboard.service`](doc
 ## Using it
 
 `` ` `` turns the microphone on and off. "Goodbye" turns it off too. "Stop", or Esc twice, cancels the drawing. "Undo" takes back the last change.
+
+Things to try:
+
+- "Draw how a password reset works." Then: "add rate limiting between the user and the API, in orange."
+- Paste meeting notes and send them with no words.
+- "Turn this board into a task list."
+- "Bring back the box you deleted."
 
 ## Development
 

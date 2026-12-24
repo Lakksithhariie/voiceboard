@@ -48,7 +48,7 @@ const node = obj(
   ['id', 'label'],
 )
 // Something added to a drawing says what it is about. Our code finds the exact place.
-const guest = obj({ ...node.properties, near: str('Id of the shape or frame this belongs next to. Always give it when the new shape is about something on the board'), side: { type: 'string', enum: ['right', 'below', 'left', 'above'], description: 'Only when the user names a side. The neighbours then make room' }, in: str('Id of the frame it goes inside. Without it, it joins the frame of the shape it is near') }, ['id', 'label'])
+const guest = obj({ ...node.properties, near: str('Id of the shape or frame this belongs next to. Always give it when the new shape is about something on the board'), side: { type: 'string', enum: ['right', 'below', 'left', 'above'], description: 'Only when the user names a side. The neighbours then make room' }, between: { type: 'array', items: { type: 'string' }, description: 'Exactly two ids, when it is a step between two connected shapes. The arrow between them is rerouted through it for you, so give no edges for that' }, in: str('Id of the frame it goes inside. Without it, it joins the frame of the shape it is near') }, ['id', 'label'])
 const edge = obj({ from: str('Shape id'), to: str('Shape id'), label: str('Optional, 1 to 3 words'), line: { type: 'string', enum: ['dashed', 'dotted'], description: 'dashed = asynchronous, an event or a reply. dotted = optional. Leave out for the normal path' }, color: { type: 'string', enum: COLORS, description: 'Only red for a failure path' } }, ['from', 'to'])
 const link = obj({ ...edge.properties, kind: { type: 'string', enum: ['one-to-many', 'one-to-one', 'many-to-many', 'inherits', 'implements', 'has', 'uses'], description: 'Only between tables or classes' } }, ['from', 'to'])
 const direction = { type: 'string', enum: ['right', 'down'], description: 'Flow direction' }
@@ -84,6 +84,7 @@ export const CANVAS_TOOLS = [
   tool('update_shapes', 'Change the text, colour or shape type of existing items. Also relabels arrows and renames frames.',
     obj({ updates: { type: 'array', items: obj({ id: str('Existing id'), label: str('New text'), color: { type: 'string', enum: COLORS }, shape: node.properties.shape }, ['id']) } }, ['updates'])),
   tool('delete_items', 'Delete shapes, arrows or text by id. Arrows attached to a deleted shape go too.', obj({ ids: ids('Ids to delete') }, ['ids'])),
+  tool('restore_items', 'Bring back things listed under DELETED EARLIER exactly as they were, arrows included. Always use this instead of drawing them again.', obj({ ids: ids('Ids from DELETED EARLIER') }, ['ids'])),
   tool('clear_board', 'Remove everything from the current board.', obj({})),
   tool('move_items', 'Move items that are on the board. Give a direction, or relative_to with side, or into to put them inside a frame. Never add a copy to move something.',
     obj({ ids: ids('Ids to move'), direction: { type: 'string', enum: ['left', 'right', 'up', 'down'] }, distance: { type: 'string', enum: ['small', 'medium', 'large'] }, relative_to: str('Place next to this shape id'), side: { type: 'string', enum: ['left', 'right', 'above', 'below'] }, into: str('Frame or area id to put them inside') }, ['ids'])),
@@ -105,11 +106,14 @@ export const CANVAS_TOOLS = [
     obj({ action: pick('use_tool', 'grid', 'zen', 'view_only', 'snap', 'stats', 'dark', 'background', 'open', 'save', 'insert'), value: str('See above'), keep: { type: 'boolean', description: 'use_tool: keep the tool after one use' } }, ['action'])),
   tool('close_tabs', 'Delete one or more board tabs. The user is asked to confirm when a tab has anything on it.', obj({ names: ids('Tab names. Use "current" for the open one') }, ['names'])),
   tool('duplicate_board', 'Copy the current tab into a new one.', obj({ name: str('Name for the copy') })),
-  tool('new_board', 'Open a new board tab and switch to it.', obj({ name: str('Tab name') }, ['name'])),
+  tool('new_board', 'Open a new board tab and switch to it. It starts empty: when the user only asks for a tab, draw nothing on it and reply with a few words.', obj({ name: str('Tab name') }, ['name'])),
   tool('switch_board', 'Switch to an existing board tab. Only when the user asks for it. A new drawing goes on the tab that is open.', obj({ name: str('Tab name, or next, previous, first, last') }, ['name'])),
   tool('rename_board', 'Rename a board tab.', obj({ name: str('New name'), tab: str('Which tab. Leave out for the open one') }, ['name'])),
   tool('view', 'Move the camera, or select items. zoom_to takes percent. pan takes direction.',
     obj({ action: pick('fit', 'zoom_in', 'zoom_out', 'zoom_to', 'pan', 'focus', 'select', 'select_all', 'clear_selection'), ids: ids('For focus and select'), percent: { type: 'number', description: '100 = actual size' }, direction: pick('left', 'right', 'up', 'down') }, ['action'])),
+  tool('write_page', 'Write words instead of drawing: a summary, a task list, meeting notes, a spec, an email or any other text made from the board or from what the user gave you. It opens as a page the user can copy or download. The board stays as it is.',
+    obj({ title: str('Short heading'), text: str('Markdown: ## headings, - bullets, - [ ] tasks, **bold**. No tables, no first heading, it is added for you') }, ['title', 'text'])),
+  tool('read_document', 'Read a document the user gave you earlier, when its text is not in the request.', obj({ name: str('Its name') }, ['name'])),
   tool('undo', 'Undo the last change you made.', obj({ steps: { type: 'number', description: 'How many requests to undo. Default 1' } })),
   tool('redo', 'Bring back what undo removed.', obj({})),
   tool('show', 'Answer a question on the board without changing it: highlights shapes and puts a temporary note beside them. Never saved.',
@@ -129,7 +133,7 @@ export const LOOK_UP = tool('look_up',
 // the caption. Putting it on the last call lets the request end there.
 const CAPTION = str('Only on the LAST call, once every part of the request is covered: what you did, at most 12 words. It ends the request at once')
 // Opening a tab or reading is rarely the whole request, so those cannot end it.
-export const NEVER_LAST = ['new_board', 'switch_board', 'read_board', 'show']
+export const NEVER_LAST = ['new_board', 'switch_board', 'read_board', 'show', 'read_document']
 export const withCaption = (tools) => tools.map((t) => (NEVER_LAST.includes(t.name) ? t : { ...t, parameters: { ...t.parameters, properties: { ...t.parameters.properties, caption: CAPTION } } }))
 
 export const asMcp = (tools) => tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters }))
@@ -141,6 +145,14 @@ Rules
 - Use several tool calls in one reply when the request has several parts, in order. new_board comes before anything drawn on it.
 - The user's words come from speech recognition. Repair obvious mishearings using the labels on the board.
 - "this", "that", "these" mean the selected items first, then the most recently changed items.
+- The conversation is part of every request. A rule the user gave ("every new box is green", "call it Gateway") applies to everything you add or change from then on, on every tab, until they change it. Use facts they mentioned and answers you found earlier instead of guessing or looking again.
+- Something the user mentions that asks for nothing and is not about how the things on the board work (a date, a budget, a nickname, a preference) is for you to remember: change nothing and reply "Noted." When they need it later, write the actual value, not just its name.
+- A follow-up without a verb ("and now the worker", "the other one too", "same for Redis") repeats your last change on that thing. It is not a question.
+- "Bring it back" about something deleted: restore_items with its id from DELETED EARLIER.
+- Things the user names keep the user's own words as their label: "payment" is called Payment, not Charge card.
+- Do every part of the request: each thing named, how many, its colour, its place, what it is joined to and which way the arrow points. If something could not be done, or you had to guess, the caption says exactly that first. Never say something is done when it is not.
+- Notes, a document or a picture that comes with the request is what to draw from. Choose the drawing that shows its point best. Keep its names, numbers, owners and dates exactly, leave out small talk, invent nothing. A picture of a diagram or a sketch: draw it again with the same parts, words and connections.
+- When the user wants words rather than a drawing (a summary, a write-up, a task list, notes, an email), call write_page once. Use what is on the board, how it is connected and the conversation. For tasks: one line each, starting with a verb, with an owner or date only where one was given, like "- [ ] Check the fees (Cleo, by the 14th)". Write only what was asked for, no extra sections. Plain sentences, never a long dash.
 - Use exact ids from the board state. Never invent ids for existing things.
 - Read the board state first: which frame a thing is in, what is beside it, what is connected. An example, note or detail about one part goes in that part's frame, near the shape it explains.
 - Never think in coordinates. Say near, side and in, and the place is found for you: neighbours move over, frames grow and arrows go round.
@@ -185,6 +197,20 @@ await tools.mcp__board__create_diagram({title:"Checkout",direction:"right",nodes
 ${withCaption(tools).map((t) => `- ${t.name}(${shape(t.parameters)}): ${t.description}`).join('\n')}`
 
 
+// Is there enough in this request to be worth a second look once it is drawn? A small edit is
+// over in a second and shows for itself.
+export function worthChecking(text, given = 0) {
+  if (given) return true
+  // A step put between two others is two things: the shape, and the arrows through it.
+  if (/\b(add|put|insert|place|squeeze|slot)\b.*\bbetween\b/i.test(text)) return true
+  const words = text.trim().split(/\s+/).length, parts = text.split(/[.;!?]\s+|,\s*|\b(?:and|then|also|with|plus|but)\b/i).filter((p) => p.trim().split(/\s+/).length > 1 || /^\s*[A-Z]/.test(p)).length
+  return parts >= 3 || (parts === 2 && words >= (deep(text) ? 10 : 14))
+}
+export const CHECK = `Now check it before finishing. Go through the user's request piece by piece, and through the rules they gave earlier, against the board as it is now: every thing they named, how many, colours, places, names, and which arrow goes from what to what. The words on the board count, not your intention.
+- If all of it is there, reply exactly: ok
+- If something is missing or wrong, fix only that now, with a caption on the last call. Do not redraw, restyle or add anything they did not ask for.
+- If something cannot be done, reply with one short sentence saying what is missing.`
+
 // A background job draws on its own tab, which may not be the one you are looking
 // at, so it gets drawing tools only: no camera, tabs, clipboard or app settings.
-export const JOB_TOOLS = ['create_diagram', 'create_table', 'create_timeline', 'create_sequence', 'create_chart', 'create_mind_map', 'create_schema', 'create_swimlanes', 'create_cycle', 'create_matrix', 'create_tree', 'icons', 'add_shapes', 'connect', 'update_shapes', 'delete_items', 'move_items', 'arrange', 'group_into_columns', 'fix_layout', 'frame', 'resize', 'draw', 'set_link', 'new_board', 'rename_board']
+export const JOB_TOOLS = ['create_diagram', 'create_table', 'create_timeline', 'create_sequence', 'create_chart', 'create_mind_map', 'create_schema', 'create_swimlanes', 'create_cycle', 'create_matrix', 'create_tree', 'icons', 'add_shapes', 'connect', 'update_shapes', 'delete_items', 'restore_items', 'move_items', 'arrange', 'group_into_columns', 'fix_layout', 'frame', 'resize', 'draw', 'set_link', 'new_board', 'rename_board']

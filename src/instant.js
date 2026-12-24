@@ -7,7 +7,7 @@ const TAB = '(?:tab|board|chat)'
 const op = (name, args = {}) => ({ name, args })
 
 const RULES = [
-  [/^(open|show|hide|close)(?: the)? chat$/, (m) => op('chat', { open: m[1] === 'open' || m[1] === 'show' })],
+  [/^(open|show|hide|close)(?: the)? (?:chat|history|conversation)$/, (m) => op('chat', { open: m[1] === 'open' || m[1] === 'show' })],
   [/^(undo|undo that|undo it|go back|take that back)$/, () => op('undo')],
   [/^(redo|redo that|bring it back|bring that back)$/, () => op('redo')],
   [/^(?:(?:no|wait|oh|hey) )*(?:stop|stop stop|cancel|abort|never ?mind|forget (?:it|that)|(?:stop|cancel) (?:that|it|this|drawing|there))$/, () => op('stop')],
@@ -44,13 +44,14 @@ export function goodbye(text) {
   return m && BYE.test(words(m[2])) ? { rest: m[1] } : null
 }
 
-export function instant(text, tabs = []) {
+// canRedo: "bring it back" is a redo only when something was undone. After a deletion the agent has to do it.
+export function instant(text, tabs = [], canRedo = true) {
   const t = plain(text)
   if (!t || t.length > 60) return null
   // Naming a tab exactly is a plain request for it.
   const go = /^(?:go to|switch to|open|show)(?: the)? (.+?)(?: tab| board)?$/.exec(t)
   const tab = go && tabs.filter((n) => plain(n) === go[1])
   if (tab?.length === 1) return op('switch_board', { name: tab[0] })
-  for (const [re, make] of RULES) { const m = re.exec(t); const hit = m && make(m); if (hit) return hit }
+  for (const [re, make] of RULES) { const m = re.exec(t); const hit = m && make(m); if (hit) return hit.name === 'redo' && !canRedo && /^bring/.test(t) ? null : hit }
   return null
 }
