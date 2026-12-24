@@ -1,0 +1,15 @@
+# Copy to /etc/systemd/system/voiceboard.service and change User and the paths.
+# Voiceboard has no login: leave HOST as it is and put a proxy that signs you in in front.
+[Unit]
+Description=Voiceboard
+After=network-online.target
+
+[Service]
+User=voiceboard
+WorkingDirectory=/opt/voiceboard
+Environment=NODE_ENV=production HOST=127.0.0.1 PORT=8820 DATA_DIR=/var/lib/voiceboard
+ExecStart=/usr/bin/env node server/index.js
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
