@@ -2,7 +2,7 @@
 
 Talk to an [Excalidraw](https://github.com/excalidraw/excalidraw) whiteboard. Say what you want, and an agent draws it while you watch. Answers appear on screen, never as speech.
 
-![A checkout diagram drawn in Voiceboard, with the chat window beside it](docs/screenshot.png)
+![The microphone is on: a spoken request appears word by word in the chat, beside a checkout diagram](docs/screenshot.png)
 
 - **Speak or type.** "Draw how checkout works", "make the database yellow", "no, put it on the left".
 - **Drawn live and kept tidy.** Shapes appear while the agent is still writing them. Code decides the positions, so things do not overlap and arrows go round.
