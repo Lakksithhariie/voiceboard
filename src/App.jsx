@@ -712,6 +712,7 @@ function Workspace({ initial, status, onKey }) {
     try {
       const stop = await startVoice({
         onHint: (text) => { if (!off() || (stopMic.current && !running.current)) setLine({ kind: 'idle', text }) },
+        onFatal: (e) => { stopMic.current = null; setMic('off'); unsure(); release(); setHeard({ text: '', live: false }); setLine({ kind: 'error', text: e.message }) },
         onReport: (r) => api.mic(r).catch(() => {}),
         line: line_(), deviceId: micIdRef.current,
         ...ears.current,

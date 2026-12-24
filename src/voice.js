@@ -32,7 +32,7 @@ export function createLine() {
   return { open, send, listen: (h) => { speech = h } }
 }
 
-export async function startVoice({ line, deviceId, phrases, onStart, onLevel, onInterim, onLull, onCancel, onFinal, onError, onHint, onReport }) {
+export async function startVoice({ line, deviceId, phrases, onStart, onLevel, onInterim, onLull, onCancel, onFinal, onError, onFatal, onHint, onReport }) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot use a microphone here. You can type instead.')
   const detector = warmVad(), t0 = performance.now(), report = (step, more) => onReport?.({ step, ms: Math.round(performance.now() - t0), ...more })
   report('asked')
@@ -42,17 +42,12 @@ export async function startVoice({ line, deviceId, phrases, onStart, onLevel, on
   let given = false
   let stream = await within(asked, 30000, ALLOW).then((s) => { given = true; return s }).finally(() => { clearTimeout(hint); if (!given) asked.then((s) => s.getTracks().forEach((t) => t.stop()), () => {}) })
   report('given')
-  let ctx, isVoice
+  let ctx, isVoice = null
   try {
     ctx = new AudioContext()
     if (ctx.state === 'suspended') ctx.resume()
-    // The voice detector is a big download. Do not wait long: loudness will do until it is here.
-    const ears = Promise.race([detector, new Promise((r) => setTimeout(r, 4000, loudVad))])
-    await Promise.all([within(ctx.audioWorklet.addModule('/mic-worklet.js'), 8000, 'The sound could not be started. Reload the page and try again.'), line.open().catch(() => line.open())])
-    line.send({ type: 'ready', phrases: phrases() })
-    const first = await ears
-    isVoice = first()
-    if (first === loudVad) detector.then((make) => { isVoice = make() })
+    await within(ctx.audioWorklet.addModule('/mic-worklet.js'), 8000, 'The sound could not be started. Reload the page and try again.')
+    report('sound', { audio: ctx.state, rate: ctx.sampleRate })
   } catch (e) { stream.getTracks().forEach((t) => t.stop()); ctx?.close(); throw e }
   let id = lastId, talking = false, stopped = false, began = 0, words = '', wordsAt = 0, lulled = ''
   const sent = new Map() // utterances sent but not transcribed yet
@@ -80,6 +75,7 @@ export async function startVoice({ line, deviceId, phrases, onStart, onLevel, on
     let sum = 0
     for (const x of frame) sum += x * x
     onLevel(Math.min(1, Math.sqrt(Math.sqrt(sum / frame.length) * 2.5)))
+    if (!isVoice) { ring = [...ring, frame].slice(-PREROLL); return }
     const p = await isVoice(frame)
     if (stopped) return
     const event = turns.feed(p, FRAME_MS)
@@ -121,6 +117,12 @@ export async function startVoice({ line, deviceId, phrases, onStart, onLevel, on
     if (mute()) onHint?.('No sound is coming from this microphone. Pick another one in settings. On a Mac, also check System Settings, Privacy & Security, Microphone, and allow this browser.')
   }
   check()
+  // The microphone is on from here. The rest catches up behind it: what you say meanwhile
+  // is kept and sent once the line is there.
+  line.open().catch(() => line.open()).then(() => { report('line'); if (!stopped) line.send({ type: 'ready', phrases: phrases() }) }, (e) => { report('line failed', { error: e.message }); if (!stopped) { stop(true); onFatal(new Error('The microphone works, but this browser cannot reach the voice service. A VPN, a firewall or an extension may be blocking it (WebSocket).')) } })
+  // The detector is a big download. Loudness stands in for it until it is here.
+  const early = setTimeout(() => { isVoice ||= loudVad(); report('detector slow') }, 2500)
+  detector.then((make) => { clearTimeout(early); const swap = () => { if (stopped) return; if (talking) return setTimeout(swap, 300); isVoice = make() }; swap(); report('detector') })
   node.port.onmessage = ({ data }) => {
     if (stopped) return
     frames++; for (const x of data) if (Math.abs(x) > peak) peak = Math.abs(x)

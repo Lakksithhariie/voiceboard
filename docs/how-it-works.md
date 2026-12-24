@@ -28,7 +28,7 @@ Notes for anyone changing the code. To install and run it, see the [README](../R
 
 ## Logs
 The server prints one JSON line per event, never your words or board contents:
-- `mic`: how far the microphone got in the browser (`asked`, `given`, `heard`, or `failed` with the reason). `peak` is the loudest sound so far; 0 means the browser sends silence.
+- `mic`: how far the microphone got in the browser (`asked`, `given`, `sound`, `line`, `detector`, `heard`, or `failed` with the reason). `peak` is the loudest sound so far; 0 means the browser sends silence.
 - `voice`: `firstWordMs`, `settleMs` (wait after you stop), `level`, `micRate`. `audioMs` should be close to `micMs`; if not, the microphone speed is wrong. `voice` is how sure the detector was (0 to 1) and `voicedMs` how much of the clip was voice; `chars: 0` with both high means the speech model missed you.
 - `turn`: `firstDraftMs` (first shape on screen), `firstChangeMs`, `fromSpeechMs` (from the end of your words to the first thing on screen), `early` (began before you finished), `problems` (layout faults left), `ms`, `drawing` (crossings, arrows through shapes, hidden labels, zoom), the tools used, and `error` if it failed. `job`, `opencode_retry`, `agent_down` and `codex_refused` cover the rest.
 
