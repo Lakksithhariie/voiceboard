@@ -32,13 +32,16 @@ export function createLine() {
   return { open, send, listen: (h) => { speech = h } }
 }
 
-export async function startVoice({ line, deviceId, phrases, onStart, onLevel, onInterim, onLull, onCancel, onFinal, onError, onHint }) {
+export async function startVoice({ line, deviceId, phrases, onStart, onLevel, onInterim, onLull, onCancel, onFinal, onError, onHint, onReport }) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot use a microphone here. You can type instead.')
-  const detector = warmVad()
+  const detector = warmVad(), t0 = performance.now(), report = (step, more) => onReport?.({ step, ms: Math.round(performance.now() - t0), ...more })
+  report('asked')
   const hint = setTimeout(() => onHint?.('Waiting for your browser. If it asks about the microphone, choose Allow.'), 4000)
-  const asked = navigator.mediaDevices.getUserMedia({ audio: { ...(deviceId ? { deviceId: { ideal: deviceId } } : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  const pick = (clean) => navigator.mediaDevices.getUserMedia({ audio: { ...(deviceId ? { deviceId: { ideal: deviceId } } : {}), echoCancellation: clean, noiseSuppression: clean, autoGainControl: clean, channelCount: 1 } })
+  const asked = pick(true)
   let given = false
-  const stream = await within(asked, 30000, ALLOW).then((s) => { given = true; return s }).finally(() => { clearTimeout(hint); if (!given) asked.then((s) => s.getTracks().forEach((t) => t.stop()), () => {}) })
+  let stream = await within(asked, 30000, ALLOW).then((s) => { given = true; return s }).finally(() => { clearTimeout(hint); if (!given) asked.then((s) => s.getTracks().forEach((t) => t.stop()), () => {}) })
+  report('given')
   let ctx, isVoice
   try {
     ctx = new AudioContext()
@@ -64,7 +67,8 @@ export async function startVoice({ line, deviceId, phrases, onStart, onLevel, on
     },
     onDrop: () => { if (talking || sent.size) { sent.clear(); talking = false; turns.reset(); onError(new Error('The voice connection dropped. Say that again.')) } },
   })
-  stream.getAudioTracks()[0].onended = () => { if (!stopped) { stop(); onError(new Error('The microphone was disconnected.')) } }
+  const watch = () => { stream.getAudioTracks()[0].onended = () => { if (!stopped) { stop(); onError(new Error('The microphone was disconnected.')) } } }
+  watch()
 
   const end = () => {
     talking = false
@@ -95,9 +99,31 @@ export async function startVoice({ line, deviceId, phrases, onStart, onLevel, on
   let ring = [], rest = new Float32Array(0), work = Promise.resolve()
   const down = new Resampler(ctx.sampleRate)
   const node = new AudioWorkletNode(ctx, 'mic', { processorOptions: { frame: Math.round(ctx.sampleRate * 0.032) } })
-  ctx.createMediaStreamSource(stream).connect(node)
+  let source = ctx.createMediaStreamSource(stream), frames = 0, peak = 0
+  source.connect(node)
+  // A microphone that is on but sends nothing at all. Some browsers do this when they clean
+  // up the sound, and macOS does it to apps it has not allowed. Try once more without cleaning.
+  const mute = () => peak < 1e-5
+  const listenIn = () => ({ frames, peak: Number(peak.toFixed(5)), audio: ctx.state, muted: stream.getAudioTracks()[0]?.muted, rate: ctx.sampleRate })
+  const check = async () => {
+    await new Promise((r) => setTimeout(r, 2500))
+    if (stopped) return
+    report('heard', listenIn())
+    if (!mute()) return
+    if (ctx.state !== 'running') await within(ctx.resume(), 1500, '').catch(() => {})
+    const plain = await within(pick(false), 5000, '').catch(() => null)
+    if (stopped) return plain?.getTracks().forEach((t) => t.stop())
+    if (plain) { source.disconnect(); stream.getAudioTracks()[0].onended = null; stream.getTracks().forEach((t) => t.stop()); stream = plain; watch(); source = ctx.createMediaStreamSource(stream); source.connect(node) }
+    frames = peak = 0
+    await new Promise((r) => setTimeout(r, 2500))
+    if (stopped) return
+    report('heard again', listenIn())
+    if (mute()) onHint?.('No sound is coming from this microphone. Pick another one in settings. On a Mac, also check System Settings, Privacy & Security, Microphone, and allow this browser.')
+  }
+  check()
   node.port.onmessage = ({ data }) => {
     if (stopped) return
+    frames++; for (const x of data) if (Math.abs(x) > peak) peak = Math.abs(x)
     const got = down.push(data), all = new Float32Array(rest.length + got.length)
     all.set(rest); all.set(got, rest.length)
     let i = 0

@@ -186,6 +186,12 @@ const routes = {
     const boards = await Promise.all(index.boards.map(async (b) => ({ ...b, ...JSON.parse(await readFile(boardFile(b.id), 'utf8').catch(() => '{"elements":[],"files":{}}')), chat: JSON.parse(await readFile(chatFile(b.id), 'utf8').catch(() => '[]')) })))
     send(res, 200, { boards, active: index.active })
   },
+  // How far the microphone got in the browser, which this server cannot see. Never any sound.
+  'POST /api/mic': async (req, res) => {
+    const r = await jsonBody(req), num = (v) => (Number.isFinite(v) ? v : undefined), text = (v, n = 40) => (typeof v === 'string' ? v.slice(0, n) : undefined)
+    log('mic', { step: text(r.step), ms: num(r.ms), error: text(r.error, 200), frames: num(r.frames), peak: num(r.peak), audio: text(r.audio), muted: typeof r.muted === 'boolean' ? r.muted : undefined, rate: num(r.rate), browser: text(req.headers['user-agent'], 160) })
+    send(res, 200, { ok: true })
+  },
   'GET /api/tabs': async (_, res) => send(res, 200, { boards: (await readJson(INDEX, NO_TABS)).boards }),
   'GET /api/board': async (_, res, url) => {
     const id = url.searchParams.get('id') || '', [board, chat] = await Promise.all([readJson(boardFile(id), null), readJson(chatFile(id), [])])

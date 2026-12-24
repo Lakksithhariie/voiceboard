@@ -14,6 +14,7 @@ export const api = {
   setKey: (key) => json('POST', '/api/key', { key }),
   setWebKey: (key) => json(key ? 'POST' : 'DELETE', '/api/web-key', key ? { key } : undefined),
   boards: () => json('GET', '/api/boards').then((r) => r.json()),
+  mic: (r) => json('POST', '/api/mic', r),
   tabs: () => json('GET', '/api/tabs').then((r) => r.json()),
   board: (id) => json('GET', `/api/board?id=${id}`).then((r) => r.json()),
   saveIndex: (boards, active, seen) => json('PUT', `/api/boards?window=${WINDOW}`, { boards: boards.map(({ id, name }) => ({ id, name })), active, seen }).then((r) => r.json()),

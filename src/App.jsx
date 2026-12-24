@@ -711,7 +711,8 @@ function Workspace({ initial, status, onKey }) {
     setMic('starting')
     try {
       const stop = await startVoice({
-        onHint: (text) => { if (!off()) setLine({ kind: 'idle', text }) },
+        onHint: (text) => { if (!off() || (stopMic.current && !running.current)) setLine({ kind: 'idle', text }) },
+        onReport: (r) => api.mic(r).catch(() => {}),
         line: line_(), deviceId: micIdRef.current,
         ...ears.current,
       })
@@ -720,8 +721,8 @@ function Workspace({ initial, status, onKey }) {
       setMic('on'); setHeard({ text: '', live: false }); setLine((l) => (running.current ? l : { kind: 'idle', text: '' }))
     } catch (e) {
       if (off()) return
-      micTry.current = null; setMic('off')
-      setLine({ kind: 'error', text: e.name === 'NotAllowedError' ? 'Microphone is blocked. Allow it in your browser’s site settings.' : e.name === 'NotFoundError' ? 'No microphone found. You can type instead.' : e.message })
+      micTry.current = null; setMic('off'); api.mic({ step: 'failed', error: `${e.name}: ${e.message}` }).catch(() => {})
+      setLine({ kind: 'error', text: e.name === 'NotAllowedError' && /system/i.test(e.message) ? 'Your computer is keeping the microphone from this browser. On a Mac: System Settings, Privacy & Security, Microphone. Allow this browser, then restart it.' : e.name === 'NotAllowedError' ? 'Microphone is blocked. Allow it in your browser’s site settings.' : e.name === 'NotFoundError' ? 'No microphone found. You can type instead.' : e.message })
     }
   }
   const chooseMic = async (id) => {
@@ -731,6 +732,14 @@ function Workspace({ initial, status, onKey }) {
   const submitRef = useRef(submit); submitRef.current = submit
   const lullRef = useRef(onLull); lullRef.current = onLull
   const toggleRef = useRef(toggleMic); toggleRef.current = toggleMic
+  // The app was updated while this page was open: load the new one, unless you are busy.
+  const freshRef = useRef(null)
+  freshRef.current = async () => {
+    const now = (await fetch('/').then((r) => r.text()).catch(() => '')).match(/assets\/index[^"]*\.js/)?.[0]
+    if (!now || document.querySelector(`script[src$="${now}"]`)) return
+    if (running.current || stopMic.current || micTry.current || jobRef.current || dirty.current.size || !quietHands()) return setTimeout(() => freshRef.current(), 5000)
+    location.reload()
+  }
   pullRef.current = pull
   const pullTabsRef = useRef(pullTabs); pullTabsRef.current = pullTabs
   const runOpRef = useRef(runOp); runOpRef.current = runOp
@@ -774,7 +783,7 @@ function Workspace({ initial, status, onKey }) {
     const es = new EventSource(`/api/events?window=${WINDOW}`)
     let group = { steps: [] }
     let opened = false
-    es.onopen = () => { if (opened) { pullTabsRef.current(); pullRef.current(activeRef.current) } opened = true } // after a break, catch up
+    es.onopen = () => { if (opened) { freshRef.current(); pullTabsRef.current(); pullRef.current(activeRef.current) } opened = true } // after a break, catch up
     es.onmessage = async ({ data }) => {
       const m = JSON.parse(data)
       if (m.type === 'changed') return m.tabs ? pullTabsRef.current() : store.current.has(m.board) && pullRef.current(m.board)
